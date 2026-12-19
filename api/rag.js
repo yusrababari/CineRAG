@@ -120,6 +120,9 @@ function parseMovieData(text) {
         genres: [],
         director: "",
         rating: "",
+        runtime: "",
+        language: "",
+        country: "",
         cast: [],
         synopsis: "",
       };
@@ -131,7 +134,7 @@ function parseMovieData(text) {
     if (!currentMovie) continue;
 
     const metadata = line.match(
-      /Genres:\s*(.*?)\s*\|\s*Director:\s*(.*?)\s*\|\s*Rating:\s*([\d.]+)/
+      /Genres:\s*(.*?)\s*\|\s*Director:\s*(.*?)\s*\|\s*Rating:\s*([\d.]+)(?:\/10)?(?:\s*\|\s*Runtime:\s*(.*?)\s*\|\s*Language:\s*(.*?)\s*\|\s*Country:\s*(.*))?/
     );
 
     if (metadata) {
@@ -142,6 +145,9 @@ function parseMovieData(text) {
 
       currentMovie.director = metadata[2].trim();
       currentMovie.rating = metadata[3];
+      currentMovie.runtime = metadata[4]?.trim() || "";
+      currentMovie.language = metadata[5]?.trim() || "";
+      currentMovie.country = metadata[6]?.trim() || "";
     }
 
     const castLine = line.match(/^Cast:\s*(.*)$/);
@@ -166,6 +172,53 @@ function parseMovieData(text) {
   const titlesByLength = movies
     .map(({ title }) => title)
     .sort((a, b) => b.length - a.length);
+
+  const peopleSection = (text.split(/^Section 2\b/m)[1] || "").split(
+    /^Section 3\b/m
+  )[0];
+  const people = [];
+
+  for (const line of peopleSection.split(/\r?\n/)) {
+    const match = line.match(/^(.+?)(\d{4})(.*)$/);
+    if (!match) continue;
+
+    const roles = [];
+    if (/Actor/.test(match[3])) roles.push("Actor");
+    if (/Director/.test(match[3])) roles.push("Director");
+    if (!roles.length) continue;
+
+    people.push({
+      name: match[1].trim(),
+      born: Number(match[2]),
+      roles,
+    });
+  }
+
+  const relationshipsSection = (text.split(/^Section 3\b/m)[1] || "").split(
+    /^Section 4\b/m
+  )[0];
+  const relationships = [];
+
+  for (const line of relationshipsSection.split(/\r?\n/)) {
+    const match = line.trim().match(/^(.+?)\s*(DIRECTED|ACTED_?IN)\s*(.+)$/);
+    if (!match) continue;
+
+    const rest = match[3].trim();
+    const movie = titlesByLength.find((title) => rest.startsWith(title));
+    if (!movie) continue;
+
+    const role = rest
+      .slice(movie.length)
+      .trim()
+      .replace(/^[—–-]+$/, "");
+
+    relationships.push({
+      person: match[1].trim(),
+      type: match[2] === "DIRECTED" ? "DIRECTED" : "ACTED_IN",
+      movie,
+      role,
+    });
+  }
 
   // ---- Section 4: reviews --------------------------------------------------
   const reviews = [];
@@ -194,7 +247,7 @@ function parseMovieData(text) {
     });
   }
 
-  return { movies, reviews };
+  return { movies, people, relationships, reviews };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -379,6 +432,111 @@ function loadMovieData() {
   }
 
   return loadPromise;
+}
+
+export async function getMovieGraph() {
+  await loadMovieData();
+
+  const { movies, people, relationships, reviews } = movieData;
+  const nodes = new Map();
+  const edges = [];
+  let edgeIndex = 0;
+
+  function ensurePerson(name, role, born) {
+    const id = `person:${name}`;
+    let node = nodes.get(id);
+    if (!node) {
+      node = {
+        id,
+        label: name,
+        type: "Person",
+        properties: { roles: [], born: born || null },
+        roleSet: new Set(),
+      };
+      nodes.set(id, node);
+    }
+
+    if (role) node.roleSet.add(role);
+    if (born && !node.properties.born) node.properties.born = born;
+    return id;
+  }
+
+  function addEdge(source, target, type, properties = {}) {
+    edges.push({
+      id: `relationship:${edgeIndex++}`,
+      source,
+      target,
+      type,
+      properties,
+    });
+  }
+
+  for (const person of people) {
+    for (const role of person.roles) {
+      ensurePerson(person.name, role, person.born);
+    }
+  }
+
+  for (const movie of movies) {
+    const movieId = `movie:${movie.title}`;
+    nodes.set(movieId, {
+      id: movieId,
+      label: movie.title,
+      type: "Movie",
+      properties: {
+        year: movie.year,
+        rating: movie.rating,
+        runtime: movie.runtime,
+        language: movie.language,
+        country: movie.country,
+        director: movie.director,
+        genres: movie.genres,
+        cast: movie.cast,
+        synopsis: movie.synopsis,
+      },
+    });
+
+    for (const genre of movie.genres) {
+      const genreId = `genre:${genre}`;
+      if (!nodes.has(genreId)) {
+        nodes.set(genreId, {
+          id: genreId,
+          label: genre,
+          type: "Genre",
+          properties: {},
+        });
+      }
+      addEdge(movieId, genreId, "IN_GENRE");
+    }
+  }
+
+  for (const relationship of relationships) {
+    const personId = ensurePerson(
+      relationship.person,
+      relationship.type === "DIRECTED" ? "Director" : "Actor"
+    );
+    addEdge(personId, `movie:${relationship.movie}`, relationship.type, {
+      role: relationship.role,
+    });
+  }
+
+  for (const review of reviews) {
+    const reviewerId = ensurePerson(review.reviewer, "Reviewer");
+    addEdge(reviewerId, `movie:${review.movie}`, "REVIEWED", {
+      stars: review.stars,
+      comment: review.comment,
+    });
+  }
+
+  return {
+    nodes: [...nodes.values()].map(({ roleSet, ...node }) => ({
+      ...node,
+      properties: roleSet
+        ? { ...node.properties, roles: [...roleSet] }
+        : node.properties,
+    })),
+    edges,
+  };
 }
 
 function normalizeText(text) {

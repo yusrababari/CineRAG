@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { askCineRAG } from "../api/chat";
+import GraphExplorer from "./graphExplorer";
 
 const suggestions = [
   "Recommend a sci-fi thriller",
@@ -206,6 +207,7 @@ export default function Chat() {
 
         {toast && <div className="toast">{toast}</div>}
       </div>
+      <GraphExplorer />
     </div>
   );
 }

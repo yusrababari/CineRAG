@@ -7,7 +7,7 @@ import { fileURLToPath } from "url";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 dotenv.config({ path: path.join(projectRoot, ".env") });
 
-const { getChatRuntime, runRAG, checkNeo4jConnection } = await import("../api/rag.js");
+const { getChatRuntime, getMovieGraph, runRAG, checkNeo4jConnection } = await import("../api/rag.js");
 
 const app = express();
 app.use(cors());
@@ -28,6 +28,16 @@ app.get("/api/health", async (req, res) => {
       neo4j: "unavailable",
       error: err instanceof Error ? err.message : "Unknown Neo4j error",
     });
+  }
+});
+
+app.get("/api/graph", async (req, res) => {
+  try {
+    res.json(await getMovieGraph());
+  } catch (err) {
+    console.error("Movie graph error:", err);
+    const message = err && err.message ? String(err.message) : "Internal server error";
+    res.status(500).json({ error: message });
   }
 });
 
