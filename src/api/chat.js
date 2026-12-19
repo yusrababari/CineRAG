@@ -26,5 +26,8 @@ export async function askCineRAG(question) {
     throw new Error("The chat server returned an empty answer.");
   }
 
-  return data.answer;
+  return {
+    answer: data.answer,
+    runtime: data.runtime || null,
+  };
 }

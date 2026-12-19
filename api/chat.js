@@ -48,7 +48,20 @@ export default async function handler(req, res) {
 
     const answer = await runRAG(question);
 
-    return res.status(200).json({ answer });
+    const provider = process.env.CHAT_PROVIDER?.trim().toLowerCase();
+    const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+    const useOpenRouter =
+      provider === "openrouter" ||
+      (!provider && process.env.VERCEL === "1" && Boolean(apiKey));
+    const runtime = {
+      provider: useOpenRouter ? "openrouter" : "ollama",
+      model: useOpenRouter
+        ? process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini"
+        : process.env.OLLAMA_MODEL || "qwen3.5:4b",
+      database: "neo4j",
+    };
+
+    return res.status(200).json({ answer, runtime });
   } catch (err) {
     console.error("CineRAG error:", err);
     const message = err && err.message ? String(err.message) : "Internal server error";
