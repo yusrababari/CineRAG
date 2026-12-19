@@ -1,41 +1,76 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-const graphBounds = { x: 0, y: 0, width: 1200, height: 1100 };
+const graphBounds = { x: 0, y: 0, width: 1200, height: 1000 };
 
-function arrangeNodes(nodes) {
-  const grouped = {
-    Genre: [],
-    Movie: [],
-    Person: [],
-  };
-
-  for (const node of nodes) {
-    const group =
-      node.type === "Genre"
-        ? "Genre"
-        : node.type === "Movie"
-          ? "Movie"
-          : "Person";
-    grouped[group].push(node);
-  }
-
-  const center = { x: 600, y: 550 };
-  const radii = { Genre: 115, Movie: 275, Person: 455 };
+function arrangeNodes(nodes, edges, focusNode) {
   const positions = {};
 
-  for (const [type, group] of Object.entries(grouped)) {
+  if (!focusNode) {
+    const genres = nodes.filter((node) => node.type === "Genre");
+    const movies = nodes
+      .filter((node) => node.type === "Movie")
+      .sort((a, b) => a.label.localeCompare(b.label));
+
+    genres
+      .sort((a, b) => a.label.localeCompare(b.label))
+      .forEach((node, index) => {
+        positions[node.id] = {
+          x: 170,
+          y: 70 + ((index + 1) * 860) / (genres.length + 1),
+        };
+      });
+
+    const movieRows = Math.ceil(movies.length / 3);
+    movies.forEach((node, index) => {
+      positions[node.id] = {
+        x: 670 + (index % 3) * 235,
+        y: 65 + Math.floor(index / 3) * (870 / Math.max(1, movieRows - 1)),
+      };
+    });
+    return positions;
+  }
+
+  const neighbors = nodes.filter((node) => node.id !== focusNode.id);
+  const connectedIds = new Set(
+    edges.flatMap((edge) => [edge.source, edge.target])
+  );
+  const connectedNeighbors = neighbors.filter((node) => connectedIds.has(node.id));
+  const center = { x: 600, y: 500 };
+
+  if (focusNode.type === "Movie") positions[focusNode.id] = center;
+  else if (focusNode.type === "Genre") positions[focusNode.id] = { x: 200, y: 500 };
+  else positions[focusNode.id] = { x: 250, y: 500 };
+
+  const lanes = new Map();
+  for (const node of connectedNeighbors) {
+    const isReviewOnly =
+      node.type === "Person" &&
+      node.properties.roles?.includes("Reviewer") &&
+      !node.properties.roles?.some((role) => role === "Actor" || role === "Director");
+    const lane =
+      focusNode.type === "Movie"
+        ? node.type === "Person"
+          ? isReviewOnly ? "reviewer" : "person"
+          : node.type === "Genre" ? "genre" : "movie"
+        : focusNode.type === "Person"
+          ? "movie"
+          : node.type === "Movie" ? "movie" : "person";
+    if (!lanes.has(lane)) lanes.set(lane, []);
+    lanes.get(lane).push(node);
+  }
+
+  const laneX = {
+    person: 200,
+    reviewer: 1030,
+    genre: 1010,
+    movie: focusNode.type === "Person" || focusNode.type === "Genre" ? 880 : 990,
+  };
+  for (const [lane, group] of lanes) {
     group.sort((a, b) => a.label.localeCompare(b.label));
     group.forEach((node, index) => {
-      const isReviewer =
-        type === "Person" && node.properties.roles?.includes("Reviewer");
-      const radius = isReviewer ? 515 : radii[type];
-      const angle =
-        (index / Math.max(group.length, 1)) * Math.PI * 2 -
-        Math.PI / 2 +
-        (type === "Genre" ? 0 : Math.PI / 5);
       positions[node.id] = {
-        x: center.x + Math.cos(angle) * radius,
-        y: center.y + Math.sin(angle) * radius,
+        x: laneX[lane],
+        y: 90 + ((index + 1) * 820) / (group.length + 1),
       };
     });
   }
@@ -73,7 +108,7 @@ export default function GraphExplorer() {
   const [selectedEdgeId, setSelectedEdgeId] = useState("");
   const [search, setSearch] = useState("");
   const [viewBox, setViewBox] = useState(graphBounds);
-  const [positions, setPositions] = useState({});
+  const [movedPositions, setMovedPositions] = useState({});
   const [showReviews, setShowReviews] = useState(false);
   const svgRef = useRef(null);
   const gestureRef = useRef(null);
@@ -101,7 +136,6 @@ export default function GraphExplorer() {
 
         if (active) {
           setGraph(result);
-          setPositions(arrangeNodes(result.nodes));
         }
       } catch (error) {
         if (active) {
@@ -132,16 +166,21 @@ export default function GraphExplorer() {
   const selectedNode = nodesById.get(selectedNodeId);
   const selectedEdge = graph?.edges.find((edge) => edge.id === selectedEdgeId);
 
-  const visibleEdges = (graph?.edges || []).filter(
-    (edge) => showReviews || edge.type !== "REVIEWED"
+  const eligibleEdges = useMemo(
+    () => (graph?.edges || []).filter((edge) => showReviews || edge.type !== "REVIEWED"),
+    [graph, showReviews]
   );
-  const visibleNodes = (graph?.nodes || []).filter((node) => {
-    const isReviewOnly =
-      node.type === "Person" &&
-      node.properties.roles?.includes("Reviewer") &&
-      !node.properties.roles?.some((role) => role === "Actor" || role === "Director");
-    return showReviews || !isReviewOnly;
-  });
+  const visibleEdges = useMemo(() => {
+    if (selectedEdgeId) {
+      return eligibleEdges.filter((edge) => edge.id === selectedEdgeId);
+    }
+    if (selectedNodeId) {
+      return eligibleEdges.filter(
+        (edge) => edge.source === selectedNodeId || edge.target === selectedNodeId
+      );
+    }
+    return eligibleEdges.filter((edge) => edge.type === "IN_GENRE");
+  }, [eligibleEdges, selectedEdgeId, selectedNodeId]);
 
   const connectedIds = useMemo(() => {
     const ids = new Set();
@@ -150,12 +189,26 @@ export default function GraphExplorer() {
       ids.add(selectedEdge.source);
       ids.add(selectedEdge.target);
     }
-    for (const edge of graph?.edges || []) {
-      if (edge.source === selectedNodeId) ids.add(edge.target);
-      if (edge.target === selectedNodeId) ids.add(edge.source);
+    for (const edge of visibleEdges) {
+      ids.add(edge.source);
+      ids.add(edge.target);
     }
     return ids;
-  }, [graph, selectedEdge, selectedNodeId]);
+  }, [selectedEdge, selectedNodeId, visibleEdges]);
+  const visibleNodes = useMemo(
+    () => (graph?.nodes || []).filter((node) => connectedIds.has(node.id)),
+    [connectedIds, graph]
+  );
+  const focusNode =
+    selectedNode || (selectedEdge ? nodesById.get(selectedEdge.source) : null);
+  const basePositions = useMemo(
+    () => arrangeNodes(visibleNodes, visibleEdges, focusNode),
+    [focusNode, visibleEdges, visibleNodes]
+  );
+  const positions = useMemo(
+    () => ({ ...basePositions, ...movedPositions }),
+    [basePositions, movedPositions]
+  );
 
   const searchResults = useMemo(() => {
     const normalized = search.trim().toLowerCase();
@@ -171,9 +224,35 @@ export default function GraphExplorer() {
   }, [graph, search]);
 
   function selectNode(nodeId) {
+    const node = nodesById.get(nodeId);
+    if (
+      node?.type === "Person" &&
+      node.properties.roles?.includes("Reviewer") &&
+      !node.properties.roles?.some((role) => role === "Actor" || role === "Director")
+    ) {
+      setShowReviews(true);
+    }
     setSelectedNodeId(nodeId);
     setSelectedEdgeId("");
     setSearch("");
+    setMovedPositions({});
+    setViewBox(graphBounds);
+  }
+
+  function selectEdge(edge) {
+    if (edge.type === "REVIEWED") setShowReviews(true);
+    setSelectedEdgeId(edge.id);
+    setSelectedNodeId("");
+    setMovedPositions({});
+    setViewBox(graphBounds);
+  }
+
+  function clearSelection() {
+    setSelectedNodeId("");
+    setSelectedEdgeId("");
+    setShowReviews(false);
+    setMovedPositions({});
+    setViewBox(graphBounds);
   }
 
   function zoom(factor) {
@@ -229,7 +308,7 @@ export default function GraphExplorer() {
     if (gesture.type === "drag") {
       const point = pointInGraph(svgRef.current, event);
       if (!point) return;
-      setPositions((current) => ({
+      setMovedPositions((current) => ({
         ...current,
         [gesture.nodeId]: point,
       }));
@@ -262,24 +341,28 @@ export default function GraphExplorer() {
       const source = nodesById.get(selectedEdge.source);
       const target = nodesById.get(selectedEdge.target);
       return (
-        <>
-          <div className="graph-detail-eyebrow">RELATIONSHIP</div>
-          <h3>{selectedEdge.type.replaceAll("_", " ")}</h3>
-          <p className="graph-edge-path">{source?.label} → {target?.label}</p>
-          {Object.entries(selectedEdge.properties || {}).map(([key, value]) => (
-            <div className="graph-property" key={key}>
-              <span>{key}</span>
-              <p>{formatValue(value)}</p>
-            </div>
-          ))}
+        <div className="graph-info-layout graph-edge-info">
+          <div className="graph-info-main">
+            <div className="graph-detail-eyebrow">RELATIONSHIP</div>
+            <h3>{selectedEdge.type.replaceAll("_", " ")}</h3>
+            <p className="graph-edge-path">{source?.label} → {target?.label}</p>
+          </div>
+          <div className="graph-properties-strip">
+            {Object.entries(selectedEdge.properties || {}).map(([key, value]) => (
+              <div className="graph-property" key={key}>
+                <span>{key}</span>
+                <p title={formatValue(value)}>{formatValue(value)}</p>
+              </div>
+            ))}
+          </div>
           <button
             type="button"
             className="graph-clear-selection"
-            onClick={() => setSelectedEdgeId("")}
+            onClick={clearSelection}
           >
-            Back to movies
+            All movies
           </button>
-        </>
+        </div>
       );
     }
 
@@ -289,64 +372,61 @@ export default function GraphExplorer() {
           edge.source === selectedNode.id || edge.target === selectedNode.id
       );
       return (
-        <>
-          <div className="graph-detail-eyebrow">{selectedNode.type}</div>
-          <h3>{selectedNode.label}</h3>
-          {Object.entries(selectedNode.properties || {})
-            .filter(([, value]) => value !== null && value !== "" && value.length !== 0)
-            .map(([key, value]) => (
-              <div className="graph-property" key={key}>
-                <span>{key}</span>
-                <p>{formatValue(value)}</p>
-              </div>
-            ))}
-          <div className="graph-relations-heading">
-            Relationships <span>{relations.length}</span>
+        <div className="graph-info-layout">
+          <div className="graph-info-main">
+            <div className="graph-detail-eyebrow">{selectedNode.type}</div>
+            <h3>{selectedNode.label}</h3>
           </div>
-          <div className="graph-relation-list">
-            {relations.map((edge) => {
-              const otherId =
-                edge.source === selectedNode.id ? edge.target : edge.source;
-              const other = nodesById.get(otherId);
-              return (
-                <button
-                  type="button"
-                  className="graph-relation-item"
-                  key={edge.id}
-                  onClick={() => {
-                    setSelectedEdgeId(edge.id);
-                    setSelectedNodeId("");
-                  }}
-                >
-                  <span>{edge.type.replaceAll("_", " ")}</span>
-                  <strong>{other?.label || "Unknown"}</strong>
-                  {edge.properties?.role && <small>{edge.properties.role}</small>}
-                  {edge.properties?.stars != null && (
-                    <small>⭐ {edge.properties.stars}/10 · {edge.properties.comment}</small>
-                  )}
-                </button>
-              );
-            })}
+          <div className="graph-properties-strip">
+            {Object.entries(selectedNode.properties || {})
+              .filter(([, value]) => value !== null && value !== "" && value.length !== 0)
+              .map(([key, value]) => (
+                <div className="graph-property" key={key}>
+                  <span>{key}</span>
+                  <p title={formatValue(value)}>{formatValue(value)}</p>
+                </div>
+              ))}
           </div>
-          <button
-            type="button"
-            className="graph-clear-selection"
-            onClick={() => {
-              setSelectedNodeId("");
-              setSelectedEdgeId("");
-            }}
-          >
-            Show all movies
+          <div className="graph-relations-strip">
+            <div className="graph-relations-heading">
+              Relationships <span>{relations.length}</span>
+            </div>
+            <div className="graph-relation-list">
+              {relations.map((edge) => {
+                const otherId =
+                  edge.source === selectedNode.id ? edge.target : edge.source;
+                const other = nodesById.get(otherId);
+                return (
+                  <button
+                    type="button"
+                    className="graph-relation-item"
+                    key={edge.id}
+                    onClick={() => selectEdge(edge)}
+                  >
+                    <span>{edge.type.replaceAll("_", " ")}</span>
+                    <strong title={other?.label}>{other?.label || "Unknown"}</strong>
+                    {edge.properties?.role && <small>{edge.properties.role}</small>}
+                    {edge.properties?.stars != null && (
+                      <small>⭐ {edge.properties.stars}/10 · {edge.properties.comment}</small>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <button type="button" className="graph-clear-selection" onClick={clearSelection}>
+            All movies
           </button>
-        </>
+        </div>
       );
     }
 
     return (
-      <>
-        <div className="graph-detail-eyebrow">MOVIE INDEX</div>
-        <h3>All movies <span>{movies.length}</span></h3>
-        <p className="graph-detail-hint">Select a movie or a graph node to inspect its details and connections.</p>
+      <div className="graph-index-layout">
+        <div className="graph-index-heading">
+          <div className="graph-detail-eyebrow">MOVIE INDEX · {movies.length}</div>
+          <p>Select a movie to explore its cast, genres, and reviews.</p>
+        </div>
         <div className="graph-movie-list">
           {movies.map((movie) => (
             <button
@@ -359,12 +439,12 @@ export default function GraphExplorer() {
             </button>
           ))}
         </div>
-      </>
+      </div>
     );
   }
 
   return (
-    <>
+    <div className="graph-workspace">
       <section className="graph-panel" aria-label="Interactive movie knowledge graph">
         <header className="graph-panel-header">
           <div>
@@ -436,8 +516,7 @@ export default function GraphExplorer() {
                         onClick={(event) => {
                           event.stopPropagation();
                           if (suppressClickRef.current) return;
-                          setSelectedEdgeId(edge.id);
-                          setSelectedNodeId("");
+                          selectEdge(edge);
                         }}
                       >
                         <line x1={source.x} y1={source.y} x2={target.x} y2={target.y} />
@@ -465,7 +544,7 @@ export default function GraphExplorer() {
                     return (
                       <g
                         key={node.id}
-                        className={`graph-node ${node.type.toLowerCase()}${isSelected ? " selected" : ""}${selectedNodeId && isRelated ? " related" : ""}${selectedNodeId && !isRelated ? " dimmed" : ""}${isReviewer ? " reviewer" : ""}`}
+                        className={`graph-node ${node.type.toLowerCase()}${isSelected ? " selected" : ""}${(selectedNodeId || selectedEdgeId) && isRelated ? " related" : ""}${selectedNodeId && !isRelated ? " dimmed" : ""}${isReviewer ? " reviewer" : ""}`}
                         transform={`translate(${position.x} ${position.y})`}
                         onPointerDown={(event) => startDragging(event, node.id)}
                         onClick={() => {
@@ -512,7 +591,14 @@ export default function GraphExplorer() {
             <input
               type="checkbox"
               checked={showReviews}
-              onChange={(event) => setShowReviews(event.target.checked)}
+              disabled={!selectedNodeId && !selectedEdgeId}
+              onChange={(event) => {
+                setShowReviews(event.target.checked);
+                setMovedPositions({});
+                if (!event.target.checked && selectedEdge?.type === "REVIEWED") {
+                  clearSelection();
+                }
+              }}
             />
             Reviews
           </label>
@@ -525,6 +611,6 @@ export default function GraphExplorer() {
           {renderDetails()}
         </div>
       </aside>
-    </>
+    </div>
   );
 }
