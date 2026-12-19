@@ -1,4 +1,4 @@
-import { runRAG } from "./rag.js";
+import { getChatRuntime, runRAG } from "./rag.js";
 
 export const config = {
   maxDuration: 60,
@@ -22,7 +22,7 @@ export default async function handler(req, res) {
       .status(200)
       .json({
         message:
-          "CineRAG API is running. Local development uses Ollama by default. Set CHAT_PROVIDER=openrouter and OPENROUTER_API_KEY to use OpenRouter. Send a POST request to /api/chat with {\"question\": \"...\"}.",
+          "CineRAG API is running. Chat uses Ollama. Send a POST request to /api/chat with {\"question\": \"...\"}.",
       });
   }
 
@@ -48,20 +48,7 @@ export default async function handler(req, res) {
 
     const answer = await runRAG(question);
 
-    const provider = process.env.CHAT_PROVIDER?.trim().toLowerCase();
-    const apiKey = process.env.OPENROUTER_API_KEY?.trim();
-    const useOpenRouter =
-      provider === "openrouter" ||
-      (!provider && process.env.VERCEL === "1" && Boolean(apiKey));
-    const runtime = {
-      provider: useOpenRouter ? "openrouter" : "ollama",
-      model: useOpenRouter
-        ? process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini"
-        : process.env.OLLAMA_MODEL || "qwen3.5:4b",
-      database: "neo4j",
-    };
-
-    return res.status(200).json({ answer, runtime });
+    return res.status(200).json({ answer, runtime: getChatRuntime() });
   } catch (err) {
     console.error("CineRAG error:", err);
     const message = err && err.message ? String(err.message) : "Internal server error";

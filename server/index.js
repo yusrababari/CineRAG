@@ -7,16 +7,14 @@ import { fileURLToPath } from "url";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 dotenv.config({ path: path.join(projectRoot, ".env") });
 
-const { runRAG, checkNeo4jConnection } = await import("../api/rag.js");
+const { getChatRuntime, runRAG, checkNeo4jConnection } = await import("../api/rag.js");
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
 app.get("/", (req, res) => {
-  res.send(
-    "CineRAG server is running. Chat uses local Ollama by default; configure CHAT_PROVIDER=openrouter to use OpenRouter."
-  );
+  res.send("CineRAG server is running. Chat uses local Ollama.");
 });
 
 app.get("/api/health", async (req, res) => {
@@ -51,7 +49,7 @@ app.post("/api/chat", async (req, res) => {
     }
 
     const answer = await runRAG(question);
-    res.json({ answer });
+    res.json({ answer, runtime: getChatRuntime() });
   } catch (err) {
     console.error(err);
     const message = err && err.message ? String(err.message) : "Internal server error";

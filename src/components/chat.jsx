@@ -144,7 +144,7 @@ export default function Chat() {
             <p><span className="search-status" aria-hidden="true">●</span> Ask CineRAG about a movie, actor, or plot...</p>
             {runtime && (
               <span className="runtime-status" title="Current backend configuration">
-                Neo4j + {runtime.provider === "ollama" ? `Ollama (${runtime.model})` : `OpenRouter (${runtime.model})`}
+                Ollama · {runtime.model}
               </span>
             )}
           </div>
