@@ -1,14 +1,8 @@
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-let loadPromise = null;
-let movieData = null;
+import neo4j from "neo4j-driver";
 
 const NEO4J_REQUEST_TIMEOUT_MS = 15000;
 const DEFAULT_OLLAMA_MODEL = "qwen3.5:4b";
+let neo4jDriver = null;
 
 export function getChatRuntime() {
   return {
@@ -80,181 +74,10 @@ async function answerWithOllama(question, movieContext) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* File loading                                                               */
+/* Neo4j data access                                                          */
 /* -------------------------------------------------------------------------- */
 
-function findFile(names) {
-  for (const name of names) {
-    const candidates = [
-      path.join(process.cwd(), name),
-      path.join(process.cwd(), "server", name),
-      path.join(__dirname, "..", "server", name),
-      path.join(__dirname, name),
-    ];
-
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-
-  return null;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Parse notes into movies and reviews                                        */
-/* -------------------------------------------------------------------------- */
-
-function parseMovieData(text) {
-  // ---- Section 1: movies ---------------------------------------------------
-  const moviesSection = text.split(/^Section 2\b/m)[0];
-  const movies = [];
-  let currentMovie = null;
-
-  for (const line of moviesSection.split(/\r?\n/)) {
-    const titleMatch = line.match(/^(.+?)\s*\((\d{4})\)\s*$/);
-
-    if (titleMatch) {
-      currentMovie = {
-        title: titleMatch[1].trim(),
-        year: titleMatch[2],
-        genres: [],
-        director: "",
-        rating: "",
-        runtime: "",
-        language: "",
-        country: "",
-        cast: [],
-        synopsis: "",
-      };
-
-      movies.push(currentMovie);
-      continue;
-    }
-
-    if (!currentMovie) continue;
-
-    const metadata = line.match(
-      /Genres:\s*(.*?)\s*\|\s*Director:\s*(.*?)\s*\|\s*Rating:\s*([\d.]+)(?:\/10)?(?:\s*\|\s*Runtime:\s*(.*?)\s*\|\s*Language:\s*(.*?)\s*\|\s*Country:\s*(.*))?/
-    );
-
-    if (metadata) {
-      currentMovie.genres = metadata[1]
-        .split(",")
-        .map((genre) => genre.trim())
-        .filter(Boolean);
-
-      currentMovie.director = metadata[2].trim();
-      currentMovie.rating = metadata[3];
-      currentMovie.runtime = metadata[4]?.trim() || "";
-      currentMovie.language = metadata[5]?.trim() || "";
-      currentMovie.country = metadata[6]?.trim() || "";
-    }
-
-    const castLine = line.match(/^Cast:\s*(.*)$/);
-
-    if (castLine) {
-      currentMovie.cast = [
-        ...castLine[1].matchAll(/([^,]+?) as ([^,]+?)(?:, |$)/g),
-      ].map(([, name, role]) => ({
-        name: name.trim(),
-        role: role.trim(),
-      }));
-    }
-
-    const synopsis = line.match(/^Synopsis:\s*(.*)$/);
-
-    if (synopsis) {
-      currentMovie.synopsis = synopsis[1].trim();
-    }
-  }
-
-  // Longest titles first so "The Signal Room 2" wins over "The Signal Room".
-  const titlesByLength = movies
-    .map(({ title }) => title)
-    .sort((a, b) => b.length - a.length);
-
-  const peopleSection = (text.split(/^Section 2\b/m)[1] || "").split(
-    /^Section 3\b/m
-  )[0];
-  const people = [];
-
-  for (const line of peopleSection.split(/\r?\n/)) {
-    const match = line.match(/^(.+?)(\d{4})(.*)$/);
-    if (!match) continue;
-
-    const roles = [];
-    if (/Actor/.test(match[3])) roles.push("Actor");
-    if (/Director/.test(match[3])) roles.push("Director");
-    if (!roles.length) continue;
-
-    people.push({
-      name: match[1].trim(),
-      born: Number(match[2]),
-      roles,
-    });
-  }
-
-  const relationshipsSection = (text.split(/^Section 3\b/m)[1] || "").split(
-    /^Section 4\b/m
-  )[0];
-  const relationships = [];
-
-  for (const line of relationshipsSection.split(/\r?\n/)) {
-    const match = line.trim().match(/^(.+?)\s*(DIRECTED|ACTED_?IN)\s*(.+)$/);
-    if (!match) continue;
-
-    const rest = match[3].trim();
-    const movie = titlesByLength.find((title) => rest.startsWith(title));
-    if (!movie) continue;
-
-    const role = rest
-      .slice(movie.length)
-      .trim()
-      .replace(/^[—–-]+$/, "");
-
-    relationships.push({
-      person: match[1].trim(),
-      type: match[2] === "DIRECTED" ? "DIRECTED" : "ACTED_IN",
-      movie,
-      role,
-    });
-  }
-
-  // ---- Section 4: reviews --------------------------------------------------
-  const reviews = [];
-  const reviewsSection = text.split(/^Section 4\b/m)[1] || "";
-
-  for (const line of reviewsSection.split(/\r?\n/)) {
-    if (!line || line.trim() === "ReviewerMovieStarsComment") continue;
-
-    const title = titlesByLength.find((candidate) => line.includes(candidate));
-
-    if (!title) continue;
-
-    const titleIndex = line.indexOf(title);
-    const reviewer = line.slice(0, titleIndex).trim();
-    const review = line
-      .slice(titleIndex + title.length)
-      .match(/^([\d.]+)\s*(.*)$/);
-
-    if (!review || !reviewer) continue;
-
-    reviews.push({
-      reviewer,
-      movie: title,
-      stars: Number(review[1]),
-      comment: review[2].trim(),
-    });
-  }
-
-  return { movies, people, relationships, reviews };
-}
-
-/* -------------------------------------------------------------------------- */
-/* Neo4j (HTTP Query API)                                                     */
-/* -------------------------------------------------------------------------- */
-
-async function queryGraph(statement, parameters = {}) {
+function getNeo4jConfig() {
   const uri = process.env.NEO4J_URI?.trim();
   const username = process.env.NEO4J_USERNAME?.trim() || process.env.NEO4J_USER?.trim();
   const password = process.env.NEO4J_PASSWORD;
@@ -271,32 +94,94 @@ async function queryGraph(statement, parameters = {}) {
   try {
     parsedUri = new URL(uri);
   } catch {
-    throw new Error("NEO4J_URI must be a valid Neo4j Aura URI.");
+    throw new Error("NEO4J_URI must be a valid Neo4j connection URI.");
   }
 
-  const boltProtocols = ["neo4j+s:", "bolt+s:"];
+  const queryApiProtocols = ["neo4j+s:", "bolt+s:", "https:"];
+  const driverProtocols = [
+    "neo4j:",
+    "neo4j+ssc:",
+    "bolt:",
+    "bolt+ssc:",
+  ];
   if (
-    (!boltProtocols.includes(parsedUri.protocol) &&
-      parsedUri.protocol !== "https:") ||
+    (!queryApiProtocols.includes(parsedUri.protocol) &&
+      !driverProtocols.includes(parsedUri.protocol)) ||
     !parsedUri.hostname
   ) {
     throw new Error(
-      "NEO4J_URI must be an Aura neo4j+s:// or bolt+s:// URI, or an HTTPS Query API URI."
+      "NEO4J_URI must use neo4j://, neo4j+s://, neo4j+ssc://, bolt://, bolt+s://, bolt+ssc://, or an HTTPS Query API URI."
     );
   }
 
-  const database =
-    configuredDatabase ||
-    (parsedUri.hostname.endsWith(".databases.neo4j.io")
-      ? parsedUri.hostname.split(".")[0]
-      : "neo4j");
+  return {
+    uri,
+    username,
+    password,
+    parsedUri,
+    database:
+      configuredDatabase ||
+      (parsedUri.hostname.endsWith(".databases.neo4j.io")
+        ? parsedUri.hostname.split(".")[0]
+        : "neo4j"),
+  };
+}
 
-  // neo4j+s URIs describe the Bolt endpoint (usually port 7687), not HTTPS.
-  const host = boltProtocols.includes(parsedUri.protocol)
-    ? parsedUri.hostname
-    : parsedUri.host;
-  const endpoint = `https://${host}/db/${encodeURIComponent(database)}/query/v2`;
+function getNeo4jDriver(config) {
+  if (!neo4jDriver) {
+    neo4jDriver = neo4j.driver(
+      config.uri,
+      neo4j.auth.basic(config.username, config.password),
+      { connectionTimeout: NEO4J_REQUEST_TIMEOUT_MS }
+    );
+  }
 
+  return neo4jDriver;
+}
+
+function toJavaScriptValue(value) {
+  if (neo4j.isInt(value)) {
+    return value.inSafeRange() ? value.toNumber() : value.toString();
+  }
+  if (Array.isArray(value)) return value.map(toJavaScriptValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        toJavaScriptValue(item),
+      ])
+    );
+  }
+  return value;
+}
+
+async function queryGraphWithDriver(config, statement, parameters) {
+  const session = getNeo4jDriver(config).session({
+    database: config.database,
+  });
+
+  try {
+    const result = await session.run(statement, parameters);
+    return result.records.map((record) =>
+      record.values.map(toJavaScriptValue)
+    );
+  } catch (err) {
+    throw new Error(
+      `Could not query Neo4j at ${config.parsedUri.hostname}: ${err.message}`
+    );
+  } finally {
+    await session.close();
+  }
+}
+
+async function queryGraphWithHttp(config, statement, parameters) {
+  const secureBoltProtocols = ["neo4j+s:", "bolt+s:"];
+  const host = secureBoltProtocols.includes(config.parsedUri.protocol)
+    ? config.parsedUri.hostname
+    : config.parsedUri.host;
+  const endpoint = `https://${host}/db/${encodeURIComponent(
+    config.database
+  )}/query/v2`;
   let response;
   const controller = new AbortController();
   const timeout = setTimeout(
@@ -309,7 +194,9 @@ async function queryGraph(statement, parameters = {}) {
       method: "POST",
       signal: controller.signal,
       headers: {
-        Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString(
+        Authorization: `Basic ${Buffer.from(
+          `${config.username}:${config.password}`
+        ).toString(
           "base64"
         )}`,
         "Content-Type": "application/json",
@@ -322,7 +209,7 @@ async function queryGraph(statement, parameters = {}) {
       message: err.message,
       cause: err.cause?.message,
       code: err.cause?.code,
-      hostname: parsedUri.hostname,
+      hostname: config.parsedUri.hostname,
     });
 
     if (err.name === "AbortError") {
@@ -332,7 +219,9 @@ async function queryGraph(statement, parameters = {}) {
     }
 
     throw new Error(
-      `Could not reach Neo4j at ${parsedUri.hostname}: ${err.cause?.code || err.message}`
+      `Could not reach Neo4j at ${config.parsedUri.hostname}: ${
+        err.cause?.code || err.message
+      }`
     );
   } finally {
     clearTimeout(timeout);
@@ -380,6 +269,14 @@ async function queryGraph(statement, parameters = {}) {
   return result.data.values;
 }
 
+async function queryGraph(statement, parameters = {}) {
+  const config = getNeo4jConfig();
+  if (["neo4j+s:", "bolt+s:", "https:"].includes(config.parsedUri.protocol)) {
+    return queryGraphWithHttp(config, statement, parameters);
+  }
+  return queryGraphWithDriver(config, statement, parameters);
+}
+
 export async function checkNeo4jConnection() {
   const rows = await queryGraph("RETURN 1 AS connected");
   if (rows[0]?.[0] !== 1) {
@@ -388,56 +285,146 @@ export async function checkNeo4jConnection() {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Load notes (txt first, then pdf)                                           */
+/* Load movies, people, and reviews from Neo4j                                */
 /* -------------------------------------------------------------------------- */
 
-async function loadPdf() {
-  const txtPath = findFile(["notes.txt", "data/notes.txt"]);
+async function loadMovieData() {
+  const movieRows = await queryGraph(`
+    MATCH (movie:Movie)
+    RETURN movie.title, movie.year, movie.genres, movie.director,
+      movie.rating, movie.runtime, movie.language, movie.country,
+      movie.synopsis
+    ORDER BY movie.title
+  `);
+  const relationshipRows = await queryGraph(`
+    MATCH (person:Person)-[relationship]->(movie:Movie)
+    WHERE type(relationship) IN ['ACTED_IN', 'DIRECTED', 'REVIEWED']
+    RETURN person.name, person.born, type(relationship), movie.title,
+      relationship.role, relationship.stars, relationship.comment
+    ORDER BY movie.title, type(relationship), person.name
+  `);
 
-  if (txtPath) {
-    const text = fs.readFileSync(txtPath, "utf8");
-    movieData = parseMovieData(text);
+  const movies = new Map();
+  for (const row of movieRows) {
+    const [
+      title,
+      year,
+      genresValue,
+      director,
+      rating,
+      runtime,
+      language,
+      country,
+      synopsis,
+    ] = row;
 
-    console.log(
-      `Parsed movie data: ${movieData.movies.length} movies, ${movieData.reviews.length} reviews`
-    );
+    if (typeof title !== "string" || !title.trim()) {
+      throw new Error("Neo4j returned a Movie node without a title.");
+    }
 
-    return;
-  }
+    const genres = Array.isArray(genresValue)
+      ? genresValue.map(String).map((genre) => genre.trim()).filter(Boolean)
+      : typeof genresValue === "string"
+        ? genresValue.split(",").map((genre) => genre.trim()).filter(Boolean)
+        : [];
 
-  const pdfPath = findFile(["notes.pdf", "data/notes.pdf"]);
-
-  if (!pdfPath) {
-    throw new Error("notes.txt or notes.pdf not found in the project.");
-  }
-
-  const { default: pdfParse } = await import("pdf-parse");
-  const data = await pdfParse(fs.readFileSync(pdfPath));
-
-  movieData = parseMovieData(data.text);
-
-  console.log(
-    `Parsed movie data: ${movieData.movies.length} movies, ${movieData.reviews.length} reviews`
-  );
-}
-
-function loadMovieData() {
-  if (movieData) return Promise.resolve(movieData);
-
-  if (!loadPromise) {
-    loadPromise = loadPdf().catch((err) => {
-      loadPromise = null;
-      throw err;
+    movies.set(title, {
+      title,
+      year: year == null ? "" : String(year),
+      genres,
+      director: director == null ? "" : String(director),
+      rating: rating == null ? "" : String(rating),
+      runtime: runtime == null ? "" : String(runtime),
+      language: language == null ? "" : String(language),
+      country: country == null ? "" : String(country),
+      cast: [],
+      synopsis: synopsis == null ? "" : String(synopsis),
     });
   }
 
-  return loadPromise;
+  if (!movies.size) {
+    throw new Error(
+      "No :Movie nodes were found in Neo4j. Import the movie graph before using CineRAG."
+    );
+  }
+
+  const people = new Map();
+  const relationships = [];
+  const reviews = [];
+
+  function ensurePerson(name, born, role) {
+    if (typeof name !== "string" || !name.trim()) {
+      throw new Error("Neo4j returned a movie relationship without a person name.");
+    }
+
+    let person = people.get(name);
+    if (!person) {
+      person = {
+        name,
+        born: born == null ? null : born,
+        roles: new Set(),
+      };
+      people.set(name, person);
+    }
+
+    if (role) person.roles.add(role);
+    if (person.born == null && born != null) person.born = born;
+  }
+
+  for (const row of relationshipRows) {
+    const [personName, born, type, movieTitle, role, stars, comment] = row;
+    const movie = movies.get(movieTitle);
+
+    if (!movie) {
+      throw new Error(
+        `Neo4j relationship points to a Movie without a title: ${movieTitle || "unknown"}`
+      );
+    }
+
+    if (type === "ACTED_IN") {
+      ensurePerson(personName, born, "Actor");
+      movie.cast.push({
+        name: personName,
+        role: role == null ? "" : String(role),
+      });
+      relationships.push({
+        person: personName,
+        type,
+        movie: movieTitle,
+        role: role == null ? "" : String(role),
+      });
+    } else if (type === "DIRECTED") {
+      ensurePerson(personName, born, "Director");
+      const directors = movie.director.split(", ").filter(Boolean);
+      if (!directors.includes(personName)) {
+        directors.push(personName);
+        movie.director = directors.join(", ");
+      }
+      relationships.push({ person: personName, type, movie: movieTitle, role: "" });
+    } else if (type === "REVIEWED") {
+      ensurePerson(personName, born, "Reviewer");
+      reviews.push({
+        reviewer: personName,
+        movie: movieTitle,
+        stars: stars == null ? "" : Number(stars),
+        comment: comment == null ? "" : String(comment),
+      });
+    }
+  }
+
+  return {
+    movies: [...movies.values()],
+    people: [...people.values()].map((person) => ({
+      ...person,
+      roles: [...person.roles],
+    })),
+    relationships,
+    reviews,
+  };
 }
 
 export async function getMovieGraph() {
-  await loadMovieData();
-
-  const { movies, people, relationships, reviews } = movieData;
+  const { movies, people, relationships, reviews } = await loadMovieData();
   const nodes = new Map();
   const edges = [];
   let edgeIndex = 0;
@@ -550,14 +537,16 @@ function formatMovie(movie) {
     movie.director && `Director: ${movie.director}`,
     movie.rating && `Rating: ${movie.rating}/10`,
     movie.cast.length &&
-      `Cast: ${movie.cast.map(({ name, role }) => `${name} as ${role}`).join(", ")}`,
+      `Cast: ${movie.cast
+        .map(({ name, role }) => (role ? `${name} as ${role}` : name))
+        .join(", ")}`,
     movie.synopsis && `Synopsis: ${movie.synopsis}`,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-function answerLocally(question) {
+function answerLocally(question, movieData) {
   const { movies, reviews } = movieData;
   const normalizedQuestion = normalizeText(question);
   const matchedMovies = movies.filter((movie) =>
@@ -749,6 +738,6 @@ export function cleanAnswer(text) {
 }
 
 export async function runRAG(question) {
-  await loadMovieData();
-  return answerWithOllama(question, answerLocally(question));
+  const movieData = await loadMovieData();
+  return answerWithOllama(question, answerLocally(question, movieData));
 }
