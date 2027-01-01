@@ -163,7 +163,7 @@ async function queryGraphWithDriver(config, statement, parameters) {
   try {
     const result = await session.run(statement, parameters);
     return result.records.map((record) =>
-      record.values.map(toJavaScriptValue)
+      Array.from(record.values(), toJavaScriptValue)
     );
   } catch (err) {
     throw new Error(
@@ -290,18 +290,33 @@ export async function checkNeo4jConnection() {
 
 async function loadMovieData() {
   const movieRows = await queryGraph(`
-    MATCH (movie:Movie)
-    RETURN movie.title, movie.year, movie.genres, movie.director,
-      movie.rating, movie.runtime, movie.language, movie.country,
-      movie.synopsis
-    ORDER BY movie.title
+    MATCH (movie)
+    WHERE movie:Movie OR movie:MOVIE
+    RETURN
+      coalesce(movie.title, movie.movie_title) AS title,
+      coalesce(movie.year, movie.movie_year) AS year,
+      coalesce(movie.genres, movie.movie_genres) AS genres,
+      coalesce(movie.director, movie.movie_director) AS director,
+      coalesce(movie.rating, movie.movie_rating) AS rating,
+      coalesce(movie.runtime, movie.movie_runtime) AS runtime,
+      coalesce(movie.language, movie.movie_language) AS language,
+      coalesce(movie.country, movie.movie_country) AS country,
+      coalesce(movie.synopsis, movie.movie_synopsis) AS synopsis
+    ORDER BY title
   `);
   const relationshipRows = await queryGraph(`
-    MATCH (person:Person)-[relationship]->(movie:Movie)
-    WHERE type(relationship) IN ['ACTED_IN', 'DIRECTED', 'REVIEWED']
-    RETURN person.name, person.born, type(relationship), movie.title,
-      relationship.role, relationship.stars, relationship.comment
-    ORDER BY movie.title, type(relationship), person.name
+    MATCH (person:Person)-[relationship]->(movie)
+    WHERE (movie:Movie OR movie:MOVIE)
+      AND type(relationship) IN ['ACTED_IN', 'DIRECTED', 'REVIEWED']
+    RETURN
+      coalesce(person.name, person.person_name) AS personName,
+      coalesce(person.born, person.person_born) AS born,
+      type(relationship) AS relationshipType,
+      coalesce(movie.title, movie.movie_title) AS movieTitle,
+      relationship.role AS role,
+      relationship.stars AS stars,
+      relationship.comment AS comment
+    ORDER BY movieTitle, relationshipType, personName
   `);
 
   const movies = new Map();
