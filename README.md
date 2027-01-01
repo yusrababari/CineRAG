@@ -12,4 +12,4 @@ Live Link: https://cine-rag.vercel.app/
 3. Ensure Neo4j contains the movie graph (`:Movie`, `:Person`, and their cast, director, and review relationships).
 4. Start the backend with `npm.cmd --prefix server start` and the frontend with `npm.cmd run dev` in separate terminals.
 
-The backend reads movie data from Neo4j for each request; it does not use `server/notes.txt`. Check `/api/health` to verify Neo4j connectivity. Keep `server/notes.txt` until the complete dataset is in Neo4j and chat requests have been verified.
+The backend reads movie data from Neo4j for each request. Ensure Neo4j is reachable and contains your movie data, then check `/api/health` to verify connectivity.
