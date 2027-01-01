@@ -1,13 +1,5 @@
 import { useState, useEffect, useRef } from "react";
 import { askCineRAG } from "../api/chat";
-import GraphExplorer from "./graphExplorer";
-
-const suggestions = [
-  "Recommend a sci-fi thriller",
-  "Who directed Inception?",
-  "Explain the plot of Interstellar",
-  "Best movies of 2023"
-];
 
 function cleanAnswer(text) {
   if (!text) return text;
@@ -33,26 +25,74 @@ function timeNow() {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function getInitialTheme() {
-  try {
-    return localStorage.getItem("cinerag-theme") || "dark";
-  } catch {
-    return "dark";
-  }
+// Edit this component to change the compact brand bar above the conversation.
+function ChatHeader({ runtime }) {
+  return (
+    <header className="chat-header">
+      <div className="brand-mark" aria-hidden="true">C</div>
+      <div className="chat-header-copy">
+        <h1>CineRAG</h1>
+        <p>Movie knowledge assistant</p>
+      </div>
+      {runtime && (
+        <span className="runtime-status" title="Current backend configuration">
+          Ollama · {runtime.model}
+        </span>
+      )}
+    </header>
+  );
 }
 
-function getInitialAccentHue() {
-  try {
-    const storedHue = localStorage.getItem("cinerag-accent-hue");
-    const hue = Number(storedHue);
-    return storedHue !== null && Number.isFinite(hue) && hue >= 0 && hue <= 359
-      ? hue
-      : 38;
-  } catch {
-    return 38;
-  }
+// Edit this component to change message bubbles, avatars, timestamps, and actions.
+function MessageBubble({ message, onCopy, onDelete }) {
+  const isUser = message.sender === "user";
+
+  return (
+    <article className={`message-row ${isUser ? "user" : "assistant"}`}>
+      {!isUser && <div className="message-avatar assistant-avatar" aria-label="CineRAG">C</div>}
+      <div className="message-content">
+        <div className={`message-bubble ${isUser ? "user-bubble" : "assistant-bubble"}`}>
+          <p>{message.text}</p>
+          <div className="message-meta">
+            {!isUser && (
+              <div className="message-actions">
+                <button type="button" onClick={() => onCopy(message.text)} aria-label="Copy response">
+                  Copy
+                </button>
+                <button type="button" onClick={() => onDelete(message.id)} aria-label="Delete response">
+                  Delete
+                </button>
+              </div>
+            )}
+            <time>{message.time}</time>
+          </div>
+        </div>
+      </div>
+      {isUser && <div className="message-avatar user-avatar" aria-label="You">Y</div>}
+    </article>
+  );
 }
 
+// Edit this component to change the fixed message box and submit button.
+function ChatComposer({ input, isTyping, onInputChange, onSubmit }) {
+  return (
+    <form className="chat-composer" onSubmit={onSubmit}>
+      <input
+        type="text"
+        placeholder="Write your message..."
+        value={input}
+        maxLength={2000}
+        onChange={(event) => onInputChange(event.target.value)}
+        aria-label="Your movie question"
+      />
+      <button type="submit" disabled={isTyping || !input.trim()}>
+        Submit
+      </button>
+    </form>
+  );
+}
+
+// Edit this component to change chat behavior and the overall page layout.
 export default function Chat() {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
@@ -124,13 +164,6 @@ export default function Chat() {
     }
   }
 
-  function goHome() {
-    requestId.current += 1;
-    setMessages([]);
-    setInput("");
-    setIsTyping(false);
-  }
-
   function handleSend(e) {
     e.preventDefault();
     sendMessage(input);
@@ -139,75 +172,49 @@ export default function Chat() {
   return (
     <div className="app-shell">
       <div className="chat-container">
-        <div className="chat-header">
-          <div className="chat-header-text">
-            <h2><span className="clapper" aria-hidden="true">🎬</span> CINE RAG</h2>
-            <p><span className="search-status" aria-hidden="true">●</span> Ask CineRAG about a movie, actor, or plot...</p>
-            {runtime && (
-              <span className="runtime-status" title="Current backend configuration">
-                Ollama · {runtime.model}
-              </span>
-            )}
-          </div>
-        </div>
+        <ChatHeader runtime={runtime} />
 
         <div className="chat-messages" role="log" aria-live="polite">
-          {messages.map((msg) => (
-            <div key={msg.id} className={`message-row ${msg.sender}`}>
-              <div className={`message ${msg.sender}`}>
-                <p>
-                  {msg.sender === "bot" && "🎬 "}
-                  {msg.text}
-                </p>
-                {msg.sender === "bot" && (
-                  <div className="message-actions">
-                    <button type="button" onClick={() => copyText(msg.text)}>📋</button>
-                    <button type="button" onClick={() => setMessages((prev) => prev.filter((item) => item.id !== msg.id))} title="Remove">🗑️</button>
-                  </div>
-                )}
-              </div>
+          {messages.length === 0 && !isTyping && (
+            <div className="empty-conversation">
+              <span className="empty-mark" aria-hidden="true">C</span>
+              <p>Your movie conversation starts here.</p>
             </div>
+          )}
+          {messages.map((msg) => (
+            <MessageBubble
+              key={msg.id}
+              message={msg}
+              onCopy={copyText}
+              onDelete={(id) => setMessages((prev) => prev.filter((item) => item.id !== id))}
+            />
           ))}
 
           {isTyping && (
-            <div className="message-row bot">
-              <div className="message bot typing-indicator">🎬 Searching the movie database...</div>
+            <div className="message-row assistant">
+              <div className="message-avatar assistant-avatar" aria-hidden="true">C</div>
+              <div className="message-content">
+                <div className="message-bubble assistant-bubble typing-indicator">
+                  Searching the movie database…
+                </div>
+              </div>
             </div>
           )}
           <div ref={messagesEndRef} />
         </div>
 
-        {messages.length === 0 && (
-          <div className="suggestions-container">
-            {suggestions.map((suggestion) => (
-              <button
-                key={suggestion}
-                type="button"
-                className="suggestion-chip"
-                onClick={() => sendMessage(suggestion)}
-              >
-                <span aria-hidden="true">✳</span>{suggestion}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <form className="chat-input-area" onSubmit={handleSend}>
-          <input
-            type="text"
-            placeholder="Ask CineRAG about a movie..."
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            aria-label="Your movie question"
+        <div className="composer-dock">
+          <ChatComposer
+            input={input}
+            isTyping={isTyping}
+            onInputChange={setInput}
+            onSubmit={handleSend}
           />
-          <button type="submit" disabled={isTyping || !input.trim()}>
-            Send
-          </button>
-        </form>
+          <p className="composer-hint">Ask about movies, cast, directors, or plots</p>
+        </div>
 
         {toast && <div className="toast">{toast}</div>}
       </div>
-      <GraphExplorer />
     </div>
   );
 }
